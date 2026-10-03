@@ -1,0 +1,256 @@
+#include <stdio.h>
+#include <ctype.h>
+#include <errno.h>
+#include <time.h>
+#include "time64.h"
+#include "ext4.h"
+
+#define VERBOSE 1
+#define SUPER_VERBOSE 0
+
+long block_size;
+long cluster_size;
+uint32_t max_time;
+bool print_max_time_only = true;
+
+int is_good_string(char *s, int size)
+{
+    while (*s && size) {
+        if (!isascii(*s)) {
+            return 0;
+        }
+        s++;
+        size--;
+    }
+    return 1;
+}
+
+int is_good_sb(struct ext4_super_block *sb, long offset)
+{
+    long block_num;
+    long group_num;
+    int pc;
+    long bs;
+    long cs;
+
+    if (!sb) {
+        if (VERBOSE) {
+            printf("sb is NULL!\n");
+        }
+        return 0;
+    }
+    if (sb->s_magic != EXT4_SUPER_MAGIC) {
+        if (SUPER_VERBOSE) {
+            printf("Bad magic: 0x%04X != 0x%04X\n", sb->s_magic, EXT4_SUPER_MAGIC);
+        }
+        return 0;
+    }
+    if (!is_good_string(sb->s_volume_name, EXT4_LABEL_MAX)) {
+        if (SUPER_VERBOSE) {
+            printf("s_volume_name not valid: %s\n", sb->s_volume_name);
+        }
+        return 0;
+    }
+    if (!is_good_string(sb->s_last_mounted, 64)) {
+        if (SUPER_VERBOSE) {
+            printf("s_last_mounted not valid: %s\n", sb->s_last_mounted);
+        }
+        return 0;
+    }
+    if ((pc = __builtin_popcount(sb->s_log_block_size)) != 1) {
+        if (VERBOSE) {
+            printf("s_log_block_size not power of 2: %d\n", pc);
+        }
+        return 0;
+    }
+    if ((pc = __builtin_popcount(sb->s_blocks_per_group)) != 1) {
+        if (VERBOSE) {
+            printf("s_blocks_per_group not power of 2: %d\n", pc);
+        }
+        return 0;
+    }
+
+    bs = 1 << (sb->s_log_block_size + 10);
+    if (!block_size) {
+        block_size = bs;
+    }
+    else if (bs != block_size) {
+        printf("block size changed from %ld to %ld!\n", block_size, bs);
+        block_size = bs;
+    }
+    cs = 1 << (sb->s_log_cluster_size + 10);
+    if (!cluster_size) {
+        cluster_size = cs;
+    }
+    else if (cs != cluster_size) {
+        printf("cluster size changed from %ld to %ld!\n", cluster_size, cs);
+        cluster_size = cs;
+    }
+
+    block_num = offset / block_size;
+    group_num = block_num / sb->s_blocks_per_group;
+
+    if (sb->s_block_group_nr != group_num) {
+        if (VERBOSE) {
+            printf("s_block_group_nr %d != group_num %ld; block_size %ld, block %ld, offset %ld\n",
+                   sb->s_block_group_nr, group_num, block_size, block_num, offset);
+        }
+    }
+    return 1;
+}
+
+#define PRFIELD(_x_) printf("%s:\t%d\n", (#_x_), sb->_x_)
+#define PRSTRFIELD(_x_) printf("%s:\t%.*s\n", (#_x_), (int)sizeof(sb->_x_), sb->_x_)
+
+int print_time(char *name, uint32_t lo, uint8_t hi)
+{
+    time_t the_time = /*(time_t)hi << 32 +*/ (time_t)lo;
+
+    if (!the_time) {
+        printf("%lu, %u, %u\n", the_time, hi, lo);
+        return 0;
+    }
+    struct tm *the_tm = localtime(&the_time);
+
+    if (!the_tm) {
+        printf("Could not create tm struct!\n");
+        return 0;
+    }
+
+    char *the_time_str = asctime(the_tm);
+    
+    if (!the_time_str) {
+        printf("Could not create asctime!\n");
+        return 0;
+    }
+    printf("%s:\t%s", name, the_time_str);
+    return 1;
+}
+
+int print_sb(struct ext4_super_block *sb, long offset)
+{
+    int i;
+    long block_num;
+    long group_num;
+
+    if (!sb) {
+        return 0;
+    }
+    block_num = offset / block_size;
+    group_num = block_num / sb->s_blocks_per_group;
+
+    printf("\nFound superblock at byte offset %ld, block %ld, group %ld\n", offset, block_num, group_num);
+
+    printf("s_uuid:\t");
+    for (i = 0; i < 16; i++) {
+        printf("%02x ", sb->s_uuid[i]);
+    }
+    printf("\n");
+    PRFIELD(s_inodes_count);
+    PRFIELD(s_blocks_count_lo);
+    PRFIELD(s_blocks_count_hi);
+    PRFIELD(s_free_blocks_count_lo);
+    PRFIELD(s_free_blocks_count_hi);
+    PRFIELD(s_first_data_block);
+    PRFIELD(s_log_block_size);
+    printf("      block size:\t%lu\n", block_size);
+    PRFIELD(s_log_cluster_size);
+    printf("      cluster size:\t%lu\n", cluster_size);
+    PRFIELD(s_blocks_per_group);
+    PRFIELD(s_inodes_per_group);
+    PRFIELD(s_mtime);
+    PRFIELD(s_mtime_hi);
+    print_time("s_mtime", sb->s_mtime, sb->s_mtime_hi);
+    PRFIELD(s_wtime);
+    PRFIELD(s_wtime_hi);
+    print_time("s_wtime", sb->s_wtime, sb->s_wtime_hi);
+    PRFIELD(s_mkfs_time);
+    PRFIELD(s_mkfs_time_hi);
+    print_time("s_mkfs_time", sb->s_mkfs_time, sb->s_mkfs_time_hi);
+    PRFIELD(s_mnt_count);
+    PRFIELD(s_max_mnt_count);
+    PRFIELD(s_state);
+    PRFIELD(s_errors);
+    PRFIELD(s_minor_rev_level);
+    PRFIELD(s_first_ino);
+    PRFIELD(s_inode_size);
+    PRFIELD(s_block_group_nr);
+    PRFIELD(s_feature_incompat);
+    PRFIELD(s_feature_ro_compat);
+    PRSTRFIELD(s_volume_name);
+    PRSTRFIELD(s_last_mounted);
+}
+
+bool is_newer_sb(struct ext4_super_block *sb)
+{
+    bool newer = false;
+
+    if (sb->s_mtime > max_time) {
+        max_time = sb->s_mtime;
+        newer = true;
+    }
+    if (sb->s_wtime > max_time) {
+        max_time = sb->s_mtime;
+        newer = true;
+    }
+    if (sb->s_mkfs_time > max_time) {
+        max_time = sb->s_mkfs_time;
+        newer = true;
+    }
+    return newer;
+}
+
+int main(int argc, char *argv[])
+{
+    struct ext4_super_block sb;
+    FILE *fp;
+    long offset;
+    int ret;
+    int ret_code = 0;
+    int block_size = 1024;
+    bool is_newer;
+    long old_sb = 0;
+    long total_sb = 0;
+
+    if (argc <= 1) {
+        printf("Error: missing file name parameter\n");
+        return -1;
+    }
+
+    printf("Opening %s\n", argv[1]);
+    fp = fopen(argv[1], "rb");
+    if (fp == NULL) {
+        printf("Error: unable to open %s: %d\n", argv[1], errno);
+        return -2;
+    }
+
+    offset = 0;
+    do {
+        offset = ftell(fp);
+        ret = fread(&sb, sizeof(sb), 1, fp);
+        if (!ret) {
+            printf("Unable to read %s at offset %ld: %d\n", argv[1], offset, errno);
+            ret_code = -3;
+            break;
+        }
+        if (is_good_sb(&sb, offset)) {
+            is_newer = is_newer_sb(&sb);
+            if (!is_newer) {
+                old_sb++;
+            }
+            total_sb++;
+            if (!print_max_time_only || is_newer) {
+                print_sb(&sb, offset);
+            }
+        }
+        offset += block_size;
+        ret = fseek(fp, offset, SEEK_SET);
+    }
+    while (!ret);
+
+    printf("\nold_sb: %ld, total_sb: %ld\n", old_sb, total_sb);
+
+    fclose(fp);
+    return ret_code;
+}
+
