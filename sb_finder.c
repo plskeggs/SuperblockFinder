@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <string.h>
 #include <ctype.h>
 #include <errno.h>
 #include <time.h>
@@ -11,21 +12,22 @@
 long block_size;
 long cluster_size;
 uint32_t max_time;
+uint8_t found_uuid[16];
 bool print_max_time_only = true;
 
-int is_good_string(char *s, int size)
+bool is_good_string(char *s, int size)
 {
     while (*s && size) {
         if (!isascii(*s)) {
-            return 0;
+            return false;
         }
         s++;
         size--;
     }
-    return 1;
+    return true;
 }
 
-int is_good_sb(struct ext4_super_block *sb, long offset)
+bool is_good_sb(struct ext4_super_block *sb, long offset)
 {
     long block_num;
     long group_num;
@@ -37,37 +39,37 @@ int is_good_sb(struct ext4_super_block *sb, long offset)
         if (VERBOSE) {
             printf("sb is NULL!\n");
         }
-        return 0;
+        return false;
     }
     if (sb->s_magic != EXT4_SUPER_MAGIC) {
         if (SUPER_VERBOSE) {
             printf("Bad magic: 0x%04X != 0x%04X\n", sb->s_magic, EXT4_SUPER_MAGIC);
         }
-        return 0;
+        return false;
     }
     if (!is_good_string(sb->s_volume_name, EXT4_LABEL_MAX)) {
         if (SUPER_VERBOSE) {
             printf("s_volume_name not valid: %s\n", sb->s_volume_name);
         }
-        return 0;
+        return false;
     }
     if (!is_good_string(sb->s_last_mounted, 64)) {
         if (SUPER_VERBOSE) {
             printf("s_last_mounted not valid: %s\n", sb->s_last_mounted);
         }
-        return 0;
+        return false;
     }
     if ((pc = __builtin_popcount(sb->s_log_block_size)) != 1) {
         if (VERBOSE) {
             printf("s_log_block_size not power of 2: %d\n", pc);
         }
-        return 0;
+        return false;
     }
     if ((pc = __builtin_popcount(sb->s_blocks_per_group)) != 1) {
         if (VERBOSE) {
             printf("s_blocks_per_group not power of 2: %d\n", pc);
         }
-        return 0;
+        return false;
     }
 
     bs = 1 << (sb->s_log_block_size + 10);
@@ -96,11 +98,40 @@ int is_good_sb(struct ext4_super_block *sb, long offset)
                    sb->s_block_group_nr, group_num, block_size, block_num, offset);
         }
     }
-    return 1;
+    return true;
 }
 
-#define PRFIELD(_x_) printf("%s:\t%d\n", (#_x_), sb->_x_)
-#define PRSTRFIELD(_x_) printf("%s:\t%.*s\n", (#_x_), (int)sizeof(sb->_x_), sb->_x_)
+bool is_newer_sb(struct ext4_super_block *sb)
+{
+    bool newer = false;
+
+    if (sb->s_mtime > max_time) {
+        max_time = sb->s_mtime;
+        newer = true;
+    }
+    if (sb->s_wtime > max_time) {
+        max_time = sb->s_wtime;
+        newer = true;
+    }
+    if (sb->s_mkfs_time > max_time) {
+        max_time = sb->s_mkfs_time;
+        newer = true;
+    }
+    return newer;
+}
+
+bool is_different_uuid(uint8_t *new_uuid)
+{
+    bool ret = memcmp(new_uuid, found_uuid, 16) != 0;
+
+    if (ret) {
+        memcpy(found_uuid, new_uuid, 16);
+    }
+}
+
+#define PRAFIELD(_x_) printf("%35s: %ld\n", (#_x_), _x_)
+#define PRFIELD(_x_) printf("%35s: %d\n", (#_x_), sb->_x_)
+#define PRSTRFIELD(_x_) printf("%35s: %.*s\n", (#_x_), (int)sizeof(sb->_x_), sb->_x_)
 
 int print_time(char *name, uint32_t lo, uint8_t hi)
 {
@@ -123,7 +154,7 @@ int print_time(char *name, uint32_t lo, uint8_t hi)
         printf("Could not create asctime!\n");
         return 0;
     }
-    printf("%s:\t%s", name, the_time_str);
+    printf("%35s: %s", name, the_time_str);
     return 1;
 }
 
@@ -141,9 +172,9 @@ int print_sb(struct ext4_super_block *sb, long offset)
 
     printf("\nFound superblock at byte offset %ld, block %ld, group %ld\n", offset, block_num, group_num);
 
-    printf("s_uuid:\t");
+    printf("%35s: ", "s_uuid");
     for (i = 0; i < 16; i++) {
-        printf("%02x ", sb->s_uuid[i]);
+        printf("%02x", sb->s_uuid[i]);
     }
     printf("\n");
     PRFIELD(s_inodes_count);
@@ -153,9 +184,9 @@ int print_sb(struct ext4_super_block *sb, long offset)
     PRFIELD(s_free_blocks_count_hi);
     PRFIELD(s_first_data_block);
     PRFIELD(s_log_block_size);
-    printf("      block size:\t%lu\n", block_size);
+    PRAFIELD(block_size);
     PRFIELD(s_log_cluster_size);
-    printf("      cluster size:\t%lu\n", cluster_size);
+    PRAFIELD(cluster_size);
     PRFIELD(s_blocks_per_group);
     PRFIELD(s_inodes_per_group);
     PRFIELD(s_mtime);
@@ -181,25 +212,6 @@ int print_sb(struct ext4_super_block *sb, long offset)
     PRSTRFIELD(s_last_mounted);
 }
 
-bool is_newer_sb(struct ext4_super_block *sb)
-{
-    bool newer = false;
-
-    if (sb->s_mtime > max_time) {
-        max_time = sb->s_mtime;
-        newer = true;
-    }
-    if (sb->s_wtime > max_time) {
-        max_time = sb->s_mtime;
-        newer = true;
-    }
-    if (sb->s_mkfs_time > max_time) {
-        max_time = sb->s_mkfs_time;
-        newer = true;
-    }
-    return newer;
-}
-
 int main(int argc, char *argv[])
 {
     struct ext4_super_block sb;
@@ -209,7 +221,9 @@ int main(int argc, char *argv[])
     int ret_code = 0;
     int block_size = 1024;
     bool is_newer;
+    bool is_diff;
     long old_sb = 0;
+    long uniq_sb = 0;
     long total_sb = 0;
 
     if (argc <= 1) {
@@ -220,13 +234,12 @@ int main(int argc, char *argv[])
     printf("Opening %s\n", argv[1]);
     fp = fopen(argv[1], "rb");
     if (fp == NULL) {
-        printf("Error: unable to open %s: %d\n", argv[1], errno);
+        printf("Error: unable to open %s: %d\nYou likely need to run as root.\n", argv[1], errno);
         return -2;
     }
 
     offset = 0;
     do {
-        offset = ftell(fp);
         ret = fread(&sb, sizeof(sb), 1, fp);
         if (!ret) {
             printf("Unable to read %s at offset %ld: %d\n", argv[1], offset, errno);
@@ -238,8 +251,22 @@ int main(int argc, char *argv[])
             if (!is_newer) {
                 old_sb++;
             }
+            is_diff = is_different_uuid(sb.s_uuid);
+            if (is_diff) {
+                uniq_sb++;
+                printf("\nNEW UUID DETECTED\n");
+            }
             total_sb++;
-            if (!print_max_time_only || is_newer) {
+            if (!print_max_time_only || is_newer || is_diff) {
+                if (!print_max_time_only) {
+                    printf("Printing every sb\n");
+                }
+                if (is_newer) {
+                    printf("Printing newer sb\n");
+                }
+                if (is_diff) {
+                    printf("Printing different uuid sb\n");
+                }
                 print_sb(&sb, offset);
             }
         }
@@ -248,7 +275,7 @@ int main(int argc, char *argv[])
     }
     while (!ret);
 
-    printf("\nold_sb: %ld, total_sb: %ld\n", old_sb, total_sb);
+    printf("\nuniq_sb: %ld, old_sb: %ld, total_sb: %ld\n", uniq_sb, old_sb, total_sb);
 
     fclose(fp);
     return ret_code;
