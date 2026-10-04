@@ -9,6 +9,9 @@
 #define VERBOSE 1
 #define SUPER_VERBOSE 0
 
+#define MIB 1048576L
+#define GIB (MIB * 1024L)
+
 long block_size;
 long cluster_size;
 uint32_t max_time;
@@ -138,7 +141,9 @@ int print_time(char *name, uint32_t lo, uint8_t hi)
     time_t the_time = /*(time_t)hi << 32 +*/ (time_t)lo;
 
     if (!the_time) {
-        printf("%lu, %u, %u\n", the_time, hi, lo);
+        if (SUPER_VERBOSE) {
+            printf("Time field %s is empty: hi:%u, lo:%u\n", name, hi, lo);
+        }
         return 0;
     }
     struct tm *the_tm = localtime(&the_time);
@@ -163,14 +168,20 @@ int print_sb(struct ext4_super_block *sb, long offset)
     int i;
     long block_num;
     long group_num;
+    long capacity;
 
     if (!sb) {
         return 0;
     }
     block_num = offset / block_size;
     group_num = block_num / sb->s_blocks_per_group;
+    capacity = sb->s_blocks_count_lo * block_size;
 
-    printf("\nFound superblock at byte offset %ld, block %ld, group %ld\n", offset, block_num, group_num);
+    printf("\nFound superblock at offset: %ld bytes, %ld MiB, %ld GiB; sector %ld, block %ld, group %ld\n",
+           offset, offset / MIB, offset / GIB,
+           offset / 512, block_num, group_num);
+    printf("Ext4 capacity: %ld bytes, %ld MiB, %ld GiB\n",
+           capacity, capacity / MIB, capacity / GIB);
 
     printf("%35s: ", "s_uuid");
     for (i = 0; i < 16; i++) {
@@ -216,6 +227,7 @@ int main(int argc, char *argv[])
 {
     struct ext4_super_block sb;
     FILE *fp;
+    char *fname;
     long offset;
     int ret;
     int ret_code = 0;
@@ -231,10 +243,30 @@ int main(int argc, char *argv[])
         return -1;
     }
 
-    printf("Opening %s\n", argv[1]);
-    fp = fopen(argv[1], "rb");
+    fname = argv[1];
+    if (argv[1][0] == '-') {
+        switch(argv[1][1]) {
+            case 'a':
+                printf("Will print all superblocks\n");
+                print_max_time_only = false;
+                fname = argv[2];
+                break;
+            default:
+                printf("Unknown option %c\n", argv[1][1]);
+            case 'h':
+                printf("Find superblocks.\n\n");
+                printf("Usage: %s [OPTION] [FILE]\n\n", argv[0]);
+                printf("Options:\n");
+                printf("-h\t\tPrint help information.\n");
+                printf("-a\t\tPrint all superblocks, not just newer ones.\n");
+                return 0;
+        }
+    }
+
+    printf("Opening %s\n", fname);
+    fp = fopen(fname, "rb");
     if (fp == NULL) {
-        printf("Error: unable to open %s: %d\nYou likely need to run as root.\n", argv[1], errno);
+        printf("Error: unable to open %s: %d\nYou likely need to run as root.\n", fname, errno);
         return -2;
     }
 
@@ -242,7 +274,7 @@ int main(int argc, char *argv[])
     do {
         ret = fread(&sb, sizeof(sb), 1, fp);
         if (!ret) {
-            printf("Unable to read %s at offset %ld: %d\n", argv[1], offset, errno);
+            printf("Unable to read %s at offset %ld: %d\n", fname, offset, errno);
             ret_code = -3;
             break;
         }
